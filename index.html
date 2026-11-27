@@ -25,7 +25,7 @@ button:hover:not(:disabled){filter:brightness(.97);transform:translateY(-1px)}
 .qitem{display:flex;align-items:center;gap:7px}.qpick{flex:1;text-align:left;background:#f7f8fa;border:1px solid transparent;color:#333;padding:10px 11px;font-weight:600}
 .qpick.active{background:var(--accent2);border-color:#cbd8e6;color:#24496f}
 .qpick small{display:block;font-size:11px;color:var(--muted);font-weight:400;margin-top:2px}
-.iconbtn{padding:8px 9px;background:white;border:1px solid var(--line);color:#69717b}
+.iconbtn{padding:8px 9px;background:white;border:1px solid var(--line);color:#69717b}.editbtn{padding:8px 9px;background:#f4f7fb;border:1px solid #dce5ef;color:#345c8c}
 .right{display:flex;flex-direction:column;gap:20px}
 .setup{display:grid;grid-template-columns:1.4fr 1fr .8fr;gap:12px;align-items:end}
 .take-pill{height:40px;border:1px solid var(--line);border-radius:9px;padding:8px 10px;background:#f8f9fb;font-weight:700;display:flex;align-items:center}
@@ -165,15 +165,31 @@ function renderQuestions(){
     pick.innerHTML=`<span></span><small>${q.takes.length} saved ${q.takes.length===1?"take":"takes"}</small>`;
     pick.querySelector("span").textContent=q.text;
     pick.addEventListener("click",()=>selectQuestion(q.id));
+    const edit=document.createElement("button"); edit.className="editbtn"; edit.title="Edit question"; edit.setAttribute("aria-label",`Edit question: ${q.text}`); edit.textContent="✎";
+    edit.addEventListener("click",()=>editQuestion(q.id));
     const del=document.createElement("button"); del.className="iconbtn"; del.title="Delete question and its takes"; del.textContent="×";
     del.addEventListener("click",()=>{if(confirm("Delete this question and all of its saved takes?")){state.questions=state.questions.filter(x=>x.id!==q.id);if(currentQuestionId===q.id)currentQuestionId="";state.selectedId=currentQuestionId;persist();renderAll();}});
-    row.append(pick,del); list.append(row);
+    row.append(pick,edit,del); list.append(row);
   });
   select.value=currentQuestionId;
 }
 function selectQuestion(id){
   if(recording){alert("Stop the current recording before switching questions.");return;}
   currentQuestionId=id;state.selectedId=id;persist();renderAll();
+}
+function editQuestion(id){
+  if(recording){alert("Stop recording before editing questions.");return;}
+  const q=state.questions.find(item=>item.id===id);
+  if(!q)return;
+  const updated=prompt("Edit question:",q.text);
+  if(updated===null)return;
+  const text=updated.trim();
+  if(!text){alert("A question cannot be empty.");return;}
+  q.text=text;
+  // Keep the question label synchronized across every saved take, including older backups.
+  q.takes.forEach(take=>{take.question=text;});
+  persist();
+  renderAll();
 }
 function renderDocument(){
   const q=currentQuestion(), box=$("document");
@@ -183,7 +199,7 @@ function renderDocument(){
   box.innerHTML="";
   q.takes.forEach(t=>{
     const entry=document.createElement("div");entry.className="doc-entry";
-    const question=document.createElement("div");question.className="doc-question";question.textContent=q.text;
+    const question=document.createElement("div");question.className="doc-question";question.textContent=t.question || q.text;
     const take=document.createElement("div");take.className="doc-take";take.textContent=`Take # ${t.number}`;
     const time=document.createElement("div");time.className="doc-time"+(t.over?" over":"");time.textContent=`Time ${t.time}`;
     const answer=document.createElement("div");answer.className="doc-answer";answer.textContent=t.transcript || "(No transcript)";
@@ -270,12 +286,12 @@ function saveTake(){
   const transcript=$("transcript").value.trim();
   if(!transcript){alert("There is no transcript to save yet.");return;}
   const limit=parseTime($("preferredTime").value), over=Number.isFinite(limit)&&elapsed>limit;
-  q.takes.push({number:q.takes.length+1,time:formatTime(elapsed),seconds:Math.round(elapsed),over,transcript,wordTimes:[...wordTimes],savedAt:new Date().toISOString()});
+  q.takes.push({question:q.text,number:q.takes.length+1,time:formatTime(elapsed),seconds:Math.round(elapsed),over,transcript,wordTimes:[...wordTimes],savedAt:new Date().toISOString()});
   persist();renderAll();$("saveTake").disabled=true;$("resetButton").disabled=false;
   $("status").textContent=`Take ${q.takes.length} saved to this question's running document.`;
 }
 function plainDocument(q){
-  return q.takes.map(t=>`**${q.text}**\n\n**Take # ${t.number}**\n\n**Time ${t.time}**\n\n${t.transcript}`).join("\n\n---\n\n");
+  return q.takes.map(t=>`**${t.question || q.text}**\n\n**Take # ${t.number}**\n\n**Time ${t.time}**\n\n${t.transcript}`).join("\n\n---\n\n");
 }
 $("addQuestion").addEventListener("click",()=>{
   const text=$("newQuestion").value.trim();if(!text){alert("Type a question first.");return;}
