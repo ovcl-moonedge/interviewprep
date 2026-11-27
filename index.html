@@ -41,9 +41,10 @@ button:hover:not(:disabled){filter:brightness(.97);transform:translateY(-1px)}
 .doc{background:#fbfbfc;border:1px solid var(--line);border-radius:10px;padding:16px;min-height:180px;max-height:360px;overflow:auto;white-space:pre-wrap;font:14px/1.7 Georgia,serif}
 .doc-entry{padding:0 0 14px;margin:0 0 14px;border-bottom:1px solid #e8eaed}.doc-entry:last-child{border:0;margin-bottom:0}
 .doc-question{font-weight:700;margin-bottom:5px}.doc-take{font-weight:700;margin-bottom:3px}.doc-time{font-weight:600;margin-bottom:7px}.doc-time.over{color:var(--red)}
-.doc-answer{white-space:pre-wrap}.empty{color:#89919b;font-style:italic}
+.doc-answer{white-space:pre-wrap}.doc-answer u,.doc-answer mark{ text-decoration-thickness:1px; text-decoration-color:#345c8c; text-underline-offset:3px; background:transparent; }.doc-answer u{ text-decoration-line:underline; }.empty{color:#89919b;font-style:italic}
 .wordlog{max-height:170px;overflow:auto;border:1px solid var(--line);border-radius:9px;padding:10px;background:#fcfcfd;font-size:12px;color:#606975}
 .word{display:inline-block;margin:2px 5px 2px 0;padding:2px 5px;border-radius:5px;background:#eef1f5}.word time{color:#8a929d;font-size:10px;margin-left:3px}
+.report-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin:12px 0}.metric{background:#f7f8fa;border:1px solid var(--line);border-radius:9px;padding:11px}.metric strong{display:block;font-size:21px;letter-spacing:-.03em}.metric span{font-size:11px;color:var(--muted)}.report-list{font-size:13px;color:#4e5865;line-height:1.7}.report-note{font-size:11px;color:var(--muted);margin-top:10px}@media(max-width:520px){.report-grid{grid-template-columns:1fr 1fr}}
 .notice{background:#f2f6fa;border:1px solid #dce6f0;color:#52677e;border-radius:9px;padding:10px 12px;font-size:12px;margin-top:14px}
 .small-actions{display:flex;gap:8px;flex-wrap:wrap}
 footer{max-width:1180px;margin:0 auto;padding:0 22px 25px;color:#89919b;font-size:11px}
@@ -124,6 +125,12 @@ footer{max-width:1180px;margin:0 auto;padding:0 22px 25px;color:#89919b;font-siz
       <div class="section-head"><h2 style="margin:0">Word timing log</h2><span class="muted">Approximate timestamps</span></div>
       <div class="wordlog" id="wordLog"><span class="empty">Word-level timestamps from your current recording will appear here.</span></div>
     </div>
+
+    <div class="panel">
+      <div class="section-head"><h2 style="margin:0">Delivery report</h2><span class="muted" id="reportStatus">Appears after you speak</span></div>
+      <div id="deliveryReport"><div class="empty">Your filler-word and pause analysis will appear here after a recording.</div></div>
+      <div class="report-note">This is a coaching aid, not a fluency score. Brief thinking pauses are normal; the report highlights patterns to review, not mistakes.</div>
+    </div>
   </section>
 </main>
 <footer>Tip: Chrome desktop generally offers the most reliable Web Speech API support. Speech recognition availability and accuracy vary by browser and language.</footer>
@@ -136,6 +143,8 @@ let state = loadState();
 let recognition = null, recording = false, startedAt = 0, elapsed = 0, tickHandle = null;
 let finalTranscript = "", wordTimes = [], currentQuestionId = "";
 let interimText = "";
+let audioContext = null, audioStream = null, audioFrame = null, silenceStartedAt = null, hasHeardSpeech = false, audioMonitorAvailable = false;
+let pauseEvents = [], pendingPauseSeconds = 0;
 
 function loadState(){
   try { return JSON.parse(localStorage.getItem(STORAGE_KEY)) || {questions:[], selectedId:""}; }
@@ -191,6 +200,34 @@ function editQuestion(id){
   persist();
   renderAll();
 }
+function escapeHTML(value){
+  return String(value??"").replace(/[&<>"']/g,ch=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[ch]));
+}
+// A conservative editorial heuristic: flag a small number of sentences with
+// reflection, a meaningful contrast, causal reasoning, or unusually concrete detail.
+function standoutSentences(text){
+  const sentences=String(text||"").match(/[^.!?]+[.!?]+|[^.!?]+$/g)||[];
+  const ranked=sentences.map((raw,index)=>{
+    const clean=raw.trim(), words=clean.match(/[\w’'-]+/g)||[], lower=clean.toLowerCase();
+    if(words.length<11 || words.length> fortyWords()) return {index,score:0};
+    let score=0;
+    if(/\b(i realized|i had thought|i used to|i began to|what surprised me|what mattered|the point was|i learned|i understood|i noticed)\b/.test(lower)) score+=3;
+    if(/\b(not .{1,55} but|rather than|instead of|although|yet|however|whereas|while)\b/.test(lower)) score+=2;
+    if(/\b(because|therefore|which meant|as a result|so that|the reason)\b/.test(lower)) score+=1.5;
+    if(/\b(for example|for instance|specifically|one .{1,25} was|when .{1,45})\b/.test(lower)) score+=1;
+    if(/\d|\b(named|called|translated|measured|mapped|compared|revised|built|organized|taught|published)\b/.test(lower)) score+=1;
+    if(words.length>=15 && words.length<=32) score+=.5;
+    return {index,score};
+  });
+  const eligible=ranked.filter(x=>x.score>=2.5).sort((a,b)=>b.score-a.score).slice(0,Math.max(1,Math.min(2,Math.ceil(sentences.length/8))));
+  return new Set(eligible.map(x=>x.index));
+}
+function fortyWords(){return 40;}
+function highlightedHTML(text){
+  const sentences=String(text||"").match(/[^.!?]+[.!?]+|[^.!?]+$/g)||[];
+  const selected=standoutSentences(text);
+  return sentences.map((sentence,i)=>selected.has(i)?`<u>${escapeHTML(sentence)}</u>`:escapeHTML(sentence)).join("").replace(/\n/g,"<br>");
+}
 function renderDocument(){
   const q=currentQuestion(), box=$("document");
   $("docSubtitle").textContent=q ? `${q.takes.length} saved ${q.takes.length===1?"take":"takes"} · separate history for this question` : "Select a question to view its saved takes.";
@@ -199,11 +236,10 @@ function renderDocument(){
   box.innerHTML="";
   q.takes.forEach(t=>{
     const entry=document.createElement("div");entry.className="doc-entry";
-    const question=document.createElement("div");question.className="doc-question";question.textContent=t.question || q.text;
     const take=document.createElement("div");take.className="doc-take";take.textContent=`Take # ${t.number}`;
-    const time=document.createElement("div");time.className="doc-time"+(t.over?" over":"");time.textContent=`Time ${t.time}`;
-    const answer=document.createElement("div");answer.className="doc-answer";answer.textContent=t.transcript || "(No transcript)";
-    entry.append(question,take,time,answer);box.append(entry);
+    const time=document.createElement("h3");time.className="doc-time"+(t.over?" over":"");time.textContent=`Time ${t.time}`;
+    const answer=document.createElement("div");answer.className="doc-answer";answer.innerHTML=highlightedHTML(t.transcript || "(No transcript)");
+    entry.append(take,time,answer);box.append(entry);
   });
 }
 function renderAll(){
@@ -232,6 +268,81 @@ function appendWordTimes(text, segmentStart, segmentEnd){
   words.forEach((word,i)=>wordTimes.push({word,seconds:segmentStart+(duration*(i+1)/words.length)}));
   updateWordLog();
 }
+function capitalizeSentences(text){
+  let value=text.replace(/\s+/g," ").trim();
+  value=value.replace(/(^|[.!?]\s+)([a-z])/g,(m,prefix,letter)=>prefix+letter.toUpperCase());
+  value=value.replace(/\bi\b/g,"I");
+  return value;
+}
+function terminalMarkFor(text){
+  const clean=text.trim(); if(!clean)return "";
+  if(/[.!?][\"'”’)]*$/.test(clean))return "";
+  const first=clean.split(/\s+/).slice(0,7).join(" ").toLowerCase();
+  const questionStart=/^(what|why|how|when|where|who|which|whose|whom|is|are|am|was|were|do|does|did|can|could|would|will|should|have|has|had)\b/.test(first);
+  return questionStart ? "?" : ".";
+}
+function appendChunkWithPunctuation(existing, chunk, pauseSeconds){
+  let prior=existing.trim(), next=chunk.trim(); if(!next)return prior;
+  if(prior && !/[.!?][\"'”’)]*$/.test(prior)){
+    if(pauseSeconds>=1.75 && prior.split(/\s+/).length>=4) prior+=terminalMarkFor(prior);
+    else if(pauseSeconds>=0.75 && prior.split(/\s+/).length>=5 && /^(if|when|although|because|while|since|as)\b/i.test(prior) && !/[,;:]$/.test(prior)) prior+=",";
+  }
+  return (prior ? prior+" " : "")+next;
+}
+function analyzeDelivery(text, pauses, duration){
+  const lower=text.toLowerCase();
+  const patterns=[
+    ["um",/\bum+\b/gi],["uh",/\buh+\b/gi],["erm",/\berm+\b/gi],["ah",/\bah+\b/gi],
+    ["you know",/\byou know\b/gi],["I mean",/\bi mean\b/gi],["sort of",/\bsort of\b/gi],["kind of",/\bkind of\b/gi],
+    ["basically",/\bbasically\b/gi],["actually",/\bactually\b/gi],["I guess",/\bi guess\b/gi]
+  ];
+  const fillers=patterns.map(([label,re])=>({label,count:(lower.match(re)||[]).length})).filter(x=>x.count);
+  const total=fillers.reduce((n,x)=>n+x.count,0), longPauses=pauses.filter(p=>p.seconds>=1.5);
+  const longest=pauses.length?Math.max(...pauses.map(p=>p.seconds)):0;
+  const rate=duration>0?total/(duration/60):0;
+  const box=$("deliveryReport"); box.innerHTML="";
+  const grid=document.createElement("div");grid.className="report-grid";
+  [[total,"Likely fillers"],[longPauses.length,"Pauses ≥ 1.5s"],[formatTime(longest),"Longest pause"]].forEach(([v,l])=>{const m=document.createElement("div");m.className="metric";const strong=document.createElement("strong");strong.textContent=v;const label=document.createElement("span");label.textContent=l;m.append(strong,label);grid.append(m);});
+  box.append(grid);
+  const fillerLine=document.createElement("div");fillerLine.className="report-list";
+  fillerLine.textContent=fillers.length?"Filler patterns: "+fillers.map(x=>`${x.label} (${x.count})`).join(" · "):"No common filler patterns detected.";box.append(fillerLine);
+  const rateLine=document.createElement("div");rateLine.className="report-list";rateLine.textContent=`Estimated rate: ${rate.toFixed(1)} likely fillers per minute.`;box.append(rateLine);
+  const pauseLine=document.createElement("div");pauseLine.className="report-list";
+  pauseLine.textContent=!audioMonitorAvailable?"Pause analysis was unavailable in this browser session; filler analysis is still available.":(longPauses.length?"Longer pauses: "+longPauses.slice(0,8).map(p=>`${formatTime(p.at)} (${p.seconds.toFixed(1)}s)`).join(" · "):"No pauses longer than 1.5 seconds were detected.");box.append(pauseLine);
+  $("reportStatus").textContent="Based on this take";
+}
+async function startAudioMonitor(){
+  try{
+    if(!navigator.mediaDevices?.getUserMedia || !window.AudioContext)return;
+    audioStream=await navigator.mediaDevices.getUserMedia({audio:true});
+    if(!recording){audioStream.getTracks().forEach(t=>t.stop());audioStream=null;return;}
+    audioMonitorAvailable=true;
+    audioContext=new AudioContext(); if(audioContext.state==="suspended")await audioContext.resume(); const source=audioContext.createMediaStreamSource(audioStream);
+    const analyser=audioContext.createAnalyser(); analyser.fftSize=1024; source.connect(analyser);
+    const data=new Uint8Array(analyser.fftSize);
+    const sample=()=>{
+      if(!recording)return;
+      analyser.getByteTimeDomainData(data);let sum=0;
+      for(let i=0;i<data.length;i++){const v=(data[i]-128)/128;sum+=v*v;}
+      const rms=Math.sqrt(sum/data.length), speaking=rms>0.018, now=(Date.now()-startedAt)/1000;
+      if(speaking){
+        if(silenceStartedAt!==null && hasHeardSpeech){
+          const gap=now-silenceStartedAt;
+          if(gap>=0.85){pauseEvents.push({at:silenceStartedAt,seconds:gap});pendingPauseSeconds=gap;}
+        }
+        silenceStartedAt=null;hasHeardSpeech=true;
+      }else if(hasHeardSpeech && silenceStartedAt===null){silenceStartedAt=now;}
+      audioFrame=requestAnimationFrame(sample);
+    };
+    sample();
+  }catch(e){audioMonitorAvailable=false;$("reportStatus").textContent="Using transcript-only analysis";}
+}
+function stopAudioMonitor(){
+  if(audioFrame)cancelAnimationFrame(audioFrame);audioFrame=null;
+  if(audioStream){audioStream.getTracks().forEach(t=>t.stop());audioStream=null;}
+  if(audioContext){audioContext.close().catch(()=>{});audioContext=null;}
+  silenceStartedAt=null;
+}
 function startRecording(){
   const q=currentQuestion();
   if(!q){alert("Please select or create a question first.");return;}
@@ -239,7 +350,10 @@ function startRecording(){
   if(!Number.isFinite(limit)||limit<=0){alert("Enter a valid preferred time, such as 02:00.");return;}
   const SpeechRecognition=window.SpeechRecognition||window.webkitSpeechRecognition;
   if(!SpeechRecognition){alert("Speech recognition is not supported in this browser. Please try Chrome on desktop.");return;}
-  finalTranscript=$("transcript").value.trim();interimText="";wordTimes=[];elapsed=0;startedAt=Date.now();recording=true;
+  finalTranscript=$("transcript").value.trim();interimText="";wordTimes=[];pauseEvents=[];pendingPauseSeconds=0;hasHeardSpeech=false;silenceStartedAt=null;elapsed=0;startedAt=Date.now();recording=true;
+  $("deliveryReport").innerHTML='<div class="empty">Analyzing pauses and filler patterns as you speak…</div>';
+  $("reportStatus").textContent="Recording analysis active";
+  startAudioMonitor();
   recognition=new SpeechRecognition();recognition.continuous=true;recognition.interimResults=true;recognition.lang="en-US";
   recognition.onresult=(event)=>{
     let interim="", addedFinal="";
@@ -252,7 +366,9 @@ function startRecording(){
       const words=addedFinal.trim().split(/\s+/).filter(Boolean);
       // Recognition returns phrase-level results; timestamps are estimated across each phrase.
       appendWordTimes(addedFinal,Math.max(0,now-Math.min(3,words.length*.35)),now);
-      finalTranscript=(finalTranscript+(finalTranscript?" ":"")+addedFinal.trim()).trim();
+      finalTranscript=appendChunkWithPunctuation(finalTranscript,addedFinal,pendingPauseSeconds);
+      pendingPauseSeconds=0;
+      finalTranscript=capitalizeSentences(finalTranscript);
     }
     interimText=interim;
     $("transcript").value=(finalTranscript+(interimText?(finalTranscript?" ":"")+interimText:"")).trim();
@@ -268,6 +384,12 @@ function startRecording(){
 function stopRecording(){
   if(!recording)return;
   elapsed=(Date.now()-startedAt)/1000;recording=false;
+  stopAudioMonitor();
+  finalTranscript=capitalizeSentences(finalTranscript);
+  if(finalTranscript && !/[.!?][\"'”’)]*$/.test(finalTranscript))finalTranscript+=terminalMarkFor(finalTranscript);
+  const liveText=$("transcript").value.trim();
+  if(liveText){let polished=capitalizeSentences(liveText);if(!/[.!?][\"'”’)]*$/.test(polished))polished+=terminalMarkFor(polished);$("transcript").value=polished;}
+  analyzeDelivery($("transcript").value,pauseEvents,elapsed);
   if(recognition){recognition.onend=null;try{recognition.stop();}catch(e){}}
   clearInterval(tickHandle);tickHandle=null;
   $("recordButton").textContent="● Start recording";$("recordButton").classList.remove("recording");
@@ -276,7 +398,9 @@ function stopRecording(){
 }
 function resetRecording(){
   if(recording)stopRecording();
-  elapsed=0;finalTranscript="";interimText="";wordTimes=[];$("transcript").value="";
+  elapsed=0;finalTranscript="";interimText="";wordTimes=[];pauseEvents=[];pendingPauseSeconds=0;audioMonitorAvailable=false;$("transcript").value="";
+  $("deliveryReport").innerHTML='<div class="empty">Your filler-word and pause analysis will appear here after a recording.</div>';
+  $("reportStatus").textContent="Appears after you speak";
   $("resetButton").disabled=true;$("saveTake").disabled=true;
   $("status").textContent="Ready for another take.";updateTimer();updateWordLog();
 }
@@ -290,8 +414,16 @@ function saveTake(){
   persist();renderAll();$("saveTake").disabled=true;$("resetButton").disabled=false;
   $("status").textContent=`Take ${q.takes.length} saved to this question's running document.`;
 }
-function plainDocument(q){
-  return q.takes.map(t=>`**${t.question || q.text}**\n\n**Take # ${t.number}**\n\n**Time ${t.time}**\n\n${t.transcript}`).join("\n\n---\n\n");
+function markdownDocument(q){
+  return q.takes.map(t=>{
+    const sentences=String(t.transcript||"").match(/[^.!?]+[.!?]+|[^.!?]+$/g)||[];
+    const selected=standoutSentences(t.transcript);
+    const transcript=sentences.map((sentence,i)=>selected.has(i)?`<u>${sentence.trim()}</u>`:sentence.trim()).join(" ");
+    return `Take # ${t.number}\n\n### Time ${t.time}\n\n${transcript}`;
+  }).join("\n\n---\n\n");
+}
+function richDocumentHTML(q){
+  return `<html><body>${q.takes.map(t=>`<p>Take # ${t.number}</p><h3>Time ${escapeHTML(t.time)}</h3><p>${highlightedHTML(t.transcript||"")}</p>`).join('<hr>')}</body></html>`;
 }
 $("addQuestion").addEventListener("click",()=>{
   const text=$("newQuestion").value.trim();if(!text){alert("Type a question first.");return;}
@@ -306,9 +438,16 @@ $("clearTranscript").addEventListener("click",()=>{if(recording){alert("Stop rec
 $("preferredTime").addEventListener("input",updateTimer);
 $("copyDoc").addEventListener("click",async()=>{
   const q=currentQuestion();if(!q)return;
-  const text=plainDocument(q);
-  try{await navigator.clipboard.writeText(text);$("copyDoc").textContent="Copied!";setTimeout(()=>$("copyDoc").textContent="Copy document",1400);}
-  catch(e){const ta=document.createElement("textarea");ta.value=text;document.body.append(ta);ta.select();document.execCommand("copy");ta.remove();alert("Document copied.");}
+  const text=markdownDocument(q);
+  try{
+    if(navigator.clipboard?.write && window.ClipboardItem){
+      const item=new ClipboardItem({"text/html":new Blob([richDocumentHTML(q)],{type:"text/html"}),"text/plain":new Blob([text],{type:"text/plain"})});
+      await navigator.clipboard.write([item]);
+    }else{await navigator.clipboard.writeText(text);}
+    $("copyDoc").textContent="Copied!";setTimeout(()=>$ ("copyDoc").textContent="Copy document",1400);
+  }catch(e){
+    const ta=document.createElement("textarea");ta.value=text;document.body.append(ta);ta.select();document.execCommand("copy");ta.remove();alert("Document copied as Markdown. Rich formatting may require a browser that supports formatted clipboard copy.");
+  }
 });
 $("exportBackup").addEventListener("click",()=>{
   const blob=new Blob([JSON.stringify(state,null,2)],{type:"application/json"}),url=URL.createObjectURL(blob),a=document.createElement("a");
